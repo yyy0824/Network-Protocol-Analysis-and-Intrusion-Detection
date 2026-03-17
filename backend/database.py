@@ -19,107 +19,103 @@ def get_connection() -> sqlite3.Connection:
 
 def init_db():
     """初始化数据库表"""
-    conn = get_connection()
-    cursor = conn.cursor()
+    with get_connection() as conn:
+        conn.executescript("""
+        CREATE TABLE IF NOT EXISTS connections (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            duration INTEGER,
+            protocol_type TEXT,
+            service TEXT,
+            flag TEXT,
+            src_bytes INTEGER,
+            dst_bytes INTEGER,
+            land INTEGER,
+            wrong_fragment INTEGER,
+            urgent INTEGER,
+            hot INTEGER,
+            num_failed_logins INTEGER,
+            logged_in INTEGER,
+            num_compromised INTEGER,
+            root_shell INTEGER,
+            su_attempted INTEGER,
+            num_root INTEGER,
+            num_file_creations INTEGER,
+            num_shells INTEGER,
+            num_access_files INTEGER,
+            num_outbound_cmds INTEGER,
+            is_host_login INTEGER,
+            is_guest_login INTEGER,
+            count INTEGER,
+            srv_count INTEGER,
+            serror_rate REAL,
+            srv_serror_rate REAL,
+            rerror_rate REAL,
+            srv_rerror_rate REAL,
+            same_srv_rate REAL,
+            diff_srv_rate REAL,
+            srv_diff_host_rate REAL,
+            dst_host_count INTEGER,
+            dst_host_srv_count INTEGER,
+            dst_host_same_srv_rate REAL,
+            dst_host_diff_srv_rate REAL,
+            dst_host_same_src_port_rate REAL,
+            dst_host_srv_diff_host_rate REAL,
+            dst_host_serror_rate REAL,
+            dst_host_srv_serror_rate REAL,
+            dst_host_rerror_rate REAL,
+            dst_host_srv_rerror_rate REAL,
+            label TEXT,
+            attack_category TEXT,
+            difficulty INTEGER,
+            dataset TEXT
+        );
 
-    cursor.executescript("""
-    CREATE TABLE IF NOT EXISTS connections (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        duration INTEGER,
-        protocol_type TEXT,
-        service TEXT,
-        flag TEXT,
-        src_bytes INTEGER,
-        dst_bytes INTEGER,
-        land INTEGER,
-        wrong_fragment INTEGER,
-        urgent INTEGER,
-        hot INTEGER,
-        num_failed_logins INTEGER,
-        logged_in INTEGER,
-        num_compromised INTEGER,
-        root_shell INTEGER,
-        su_attempted INTEGER,
-        num_root INTEGER,
-        num_file_creations INTEGER,
-        num_shells INTEGER,
-        num_access_files INTEGER,
-        num_outbound_cmds INTEGER,
-        is_host_login INTEGER,
-        is_guest_login INTEGER,
-        count INTEGER,
-        srv_count INTEGER,
-        serror_rate REAL,
-        srv_serror_rate REAL,
-        rerror_rate REAL,
-        srv_rerror_rate REAL,
-        same_srv_rate REAL,
-        diff_srv_rate REAL,
-        srv_diff_host_rate REAL,
-        dst_host_count INTEGER,
-        dst_host_srv_count INTEGER,
-        dst_host_same_srv_rate REAL,
-        dst_host_diff_srv_rate REAL,
-        dst_host_same_src_port_rate REAL,
-        dst_host_srv_diff_host_rate REAL,
-        dst_host_serror_rate REAL,
-        dst_host_srv_serror_rate REAL,
-        dst_host_rerror_rate REAL,
-        dst_host_srv_rerror_rate REAL,
-        label TEXT,
-        attack_category TEXT,
-        difficulty INTEGER,
-        dataset TEXT
-    );
+        CREATE TABLE IF NOT EXISTS detection_results (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            connection_id INTEGER REFERENCES connections(id),
+            rule_matched INTEGER,
+            rule_predicted TEXT,
+            rule_severity TEXT,
+            rule_details_json TEXT,
+            ml_predicted TEXT,
+            ml_confidence REAL,
+            ml_probabilities_json TEXT,
+            final_verdict TEXT,
+            final_source TEXT,
+            actual_label TEXT,
+            is_correct INTEGER,
+            created_at REAL DEFAULT (strftime('%s','now'))
+        );
 
-    CREATE TABLE IF NOT EXISTS detection_results (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        connection_id INTEGER REFERENCES connections(id),
-        rule_matched INTEGER,
-        rule_predicted TEXT,
-        rule_severity TEXT,
-        rule_details_json TEXT,
-        ml_predicted TEXT,
-        ml_confidence REAL,
-        ml_probabilities_json TEXT,
-        final_verdict TEXT,
-        final_source TEXT,
-        actual_label TEXT,
-        is_correct INTEGER,
-        created_at REAL DEFAULT (strftime('%s','now'))
-    );
+        CREATE TABLE IF NOT EXISTS alerts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            alert_id TEXT UNIQUE,
+            connection_id INTEGER REFERENCES connections(id),
+            severity TEXT,
+            source TEXT,
+            attack_category TEXT,
+            description TEXT,
+            features_json TEXT,
+            is_read INTEGER DEFAULT 0,
+            created_at REAL DEFAULT (strftime('%s','now'))
+        );
 
-    CREATE TABLE IF NOT EXISTS alerts (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        alert_id TEXT UNIQUE,
-        connection_id INTEGER REFERENCES connections(id),
-        severity TEXT,
-        source TEXT,
-        attack_category TEXT,
-        description TEXT,
-        features_json TEXT,
-        is_read INTEGER DEFAULT 0,
-        created_at REAL DEFAULT (strftime('%s','now'))
-    );
+        CREATE TABLE IF NOT EXISTS model_metrics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            metric_name TEXT,
+            metric_value TEXT,
+            created_at REAL
+        );
 
-    CREATE TABLE IF NOT EXISTS model_metrics (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        metric_name TEXT,
-        metric_value TEXT,
-        created_at REAL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_connections_protocol ON connections(protocol_type);
-    CREATE INDEX IF NOT EXISTS idx_connections_attack ON connections(attack_category);
-    CREATE INDEX IF NOT EXISTS idx_connections_dataset ON connections(dataset);
-    CREATE INDEX IF NOT EXISTS idx_connections_service ON connections(service);
-    CREATE INDEX IF NOT EXISTS idx_detection_results_verdict ON detection_results(final_verdict);
-    CREATE INDEX IF NOT EXISTS idx_alerts_severity ON alerts(severity);
-    CREATE INDEX IF NOT EXISTS idx_alerts_category ON alerts(attack_category);
-    """)
-
-    conn.commit()
-    conn.close()
+        CREATE INDEX IF NOT EXISTS idx_connections_protocol ON connections(protocol_type);
+        CREATE INDEX IF NOT EXISTS idx_connections_attack ON connections(attack_category);
+        CREATE INDEX IF NOT EXISTS idx_connections_dataset ON connections(dataset);
+        CREATE INDEX IF NOT EXISTS idx_connections_service ON connections(service);
+        CREATE INDEX IF NOT EXISTS idx_detection_results_verdict ON detection_results(final_verdict);
+        CREATE INDEX IF NOT EXISTS idx_alerts_severity ON alerts(severity);
+        CREATE INDEX IF NOT EXISTS idx_alerts_category ON alerts(attack_category);
+        """)
+        conn.commit()
 
 
 def clear_table(table_name: str):

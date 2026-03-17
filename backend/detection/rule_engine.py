@@ -1,7 +1,12 @@
 """规则检测引擎 - 基于 YAML 规则对 NSL-KDD 连接记录做条件匹配"""
+import logging
 import yaml
 from pathlib import Path
 from dataclasses import dataclass, field
+
+logger = logging.getLogger(__name__)
+
+_VALID_OPS = {">", "<", ">=", "<=", "!=", "=="}
 
 
 @dataclass
@@ -87,6 +92,9 @@ class RuleEngine:
             if isinstance(expected, dict):
                 # 比较运算符
                 for op, threshold in expected.items():
+                    if op not in _VALID_OPS:
+                        logger.warning("未知运算符 '%s' (字段: %s)，条件视为不匹配", op, field_name)
+                        return False
                     if op == ">" and not (value > threshold):
                         return False
                     elif op == "<" and not (value < threshold):
