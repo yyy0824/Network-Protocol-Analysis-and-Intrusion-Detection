@@ -1,0 +1,291 @@
+"""Detection API - 检测流程与结果查询"""
+import sys
+import json
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from fastapi import APIRouter, Query, HTTPException
+from database import get_connection
+from data_loader.loader import load_nsl_kdd, load_to_database
+
+router = APIRouter(prefix="/api", tags=["detection"])
+
+
+@router.post("/detection/run")
+def run_detection(
+    dataset: str = Query("test", description="'train' 或 'test'"),
+    limit: int = Query(0, ge=0, description="限制记录数，0 表示全部"),
+):
+    """触发检测分析：加载数据 → 规则+ML → 检测结果 → 告警"""
+    from main import get_engines
+    rule_engine, ml_engine, hybrid_engine = get_engines()
+
+    if hybrid_engine is None:
+        raise HTTPException(status_code=503, detail="检测引擎未初始化")
+
+    # 加载数据
+    df = load_nsl_kdd(dataset)
+    if limit > 0:
+        df = df.head(limit)
+
+    # 存入数据库（如果 connections 表为空）
+    with get_connection() as conn:
+        existing = conn.execute(
+            "SELECT COUNT(*) FROM connections WHERE dataset = ?", (dataset,)
+        ).fetchone()[0]
+    if existing == 0:
+        load_to_database(df, dataset)
+
+    # 转为字典列表
+    records = df.to_dict("records")
+
+    # 批量检测
+    results = hybrid_engine.detect_batch(records)
+
+    # 生成告警
+    alerts = hybrid_engine.generate_alerts(results, records)
+
+    # 存储检测结果
+    with get_connection() as conn:
+        # 清除旧结果
+        conn.execute("DELETE FROM detection_results")
+        conn.execute("DELETE FROM alerts")
+
+        conn.executemany(
+            "INSERT INTO detection_results "
+            "(connection_id, rule_matched, rule_predicted, rule_severity, "
+            "rule_details_json, ml_predicted, ml_confidence, "
+            "ml_probabilities_json, final_verdict, final_source, "
+            "actual_label, is_correct) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    r.record_id, int(r.rule_matched), r.rule_predicted,
+                    r.rule_severity, json.dumps(r.rule_matches, ensure_ascii=False),
+                    r.ml_predicted, r.ml_confidence,
+                    json.dumps(r.ml_probabilities, ensure_ascii=False),
+                    r.final_verdict, r.final_source,
+                    r.actual_label, int(r.is_correct),
+                )
+                for r in results
+            ],
+        )
+
+        conn.executemany(
+            "INSERT INTO alerts "
+            "(alert_id, connection_id, severity, source, attack_category, "
+            "description, features_json, is_read) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
+            [
+                (
+                    a.alert_id, a.record_id, a.severity, a.source,
+                    a.attack_category, a.description,
+                    json.dumps(a.connection_features, ensure_ascii=False),
+                )
+                for a in alerts
+            ],
+        )
+        conn.commit()
+
+    # 统计
+    total = len(results)
+    correct = sum(1 for r in results if r.is_correct)
+
+    return {
+        "total_records": total,
+        "correct": correct,
+        "accuracy": round(correct / total, 4) if total else 0,
+        "alert_count": len(alerts),
+        "source_distribution": _count_by(results, "final_source"),
+        "verdict_distribution": _count_by(results, "final_verdict"),
+    }
+
+
+def _count_by(results, attr: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for r in results:
+        key = getattr(r, attr)
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+@router.get("/detection/results")
+def get_detection_results(
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=100),
+    verdict: str | None = Query(None),
+    source: str | None = Query(None),
+):
+    """检测结果列表（分页+过滤）"""
+    conditions = []
+    params: list = []
+    if verdict:
+        conditions.append("final_verdict = ?")
+        params.append(verdict)
+    if source:
+        conditions.append("final_source = ?")
+        params.append(source)
+
+    where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+    offset = (page - 1) * size
+
+    with get_connection() as conn:
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM detection_results {where}", params
+        ).fetchone()[0]
+
+        rows = conn.execute(
+            f"SELECT * FROM detection_results {where} "
+            f"ORDER BY id LIMIT ? OFFSET ?",
+            params + [size, offset],
+        ).fetchall()
+
+    items = []
+    for r in rows:
+        item = dict(r)
+        # 解析 JSON 字段
+        if item.get("rule_details_json"):
+            item["rule_details"] = json.loads(item["rule_details_json"])
+        if item.get("ml_probabilities_json"):
+            item["ml_probabilities"] = json.loads(item["ml_probabilities_json"])
+        item.pop("rule_details_json", None)
+        item.pop("ml_probabilities_json", None)
+        items.append(item)
+
+    return {"items": items, "total": total, "page": page, "size": size}
+
+
+@router.get("/connections")
+def get_connections(
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=100),
+    protocol_type: str | None = Query(None),
+    service: str | None = Query(None),
+    attack_category: str | None = Query(None),
+    flag: str | None = Query(None),
+    dataset: str | None = Query(None),
+):
+    """连接记录列表（分页+过滤）"""
+    conditions = []
+    params: list = []
+    for col, val in [
+        ("protocol_type", protocol_type), ("service", service),
+        ("attack_category", attack_category), ("flag", flag),
+        ("dataset", dataset),
+    ]:
+        if val:
+            conditions.append(f"{col} = ?")
+            params.append(val)
+
+    where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+    offset = (page - 1) * size
+
+    with get_connection() as conn:
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM connections {where}", params
+        ).fetchone()[0]
+
+        rows = conn.execute(
+            f"SELECT * FROM connections {where} ORDER BY id LIMIT ? OFFSET ?",
+            params + [size, offset],
+        ).fetchall()
+
+    return {
+        "items": [dict(r) for r in rows],
+        "total": total,
+        "page": page,
+        "size": size,
+    }
+
+
+@router.get("/connections/{conn_id}")
+def get_connection_detail(conn_id: int):
+    """单条连接详情（含检测结果）"""
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM connections WHERE id = ?", (conn_id,)
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="连接记录不存在")
+
+        det_row = conn.execute(
+            "SELECT * FROM detection_results WHERE connection_id = ?",
+            (conn_id,),
+        ).fetchone()
+
+    result = dict(row)
+    if det_row:
+        det = dict(det_row)
+        if det.get("rule_details_json"):
+            det["rule_details"] = json.loads(det["rule_details_json"])
+        if det.get("ml_probabilities_json"):
+            det["ml_probabilities"] = json.loads(det["ml_probabilities_json"])
+        det.pop("rule_details_json", None)
+        det.pop("ml_probabilities_json", None)
+        result["detection"] = det
+
+    return result
+
+
+@router.get("/alerts")
+def get_alerts(
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=100),
+    severity: str | None = Query(None),
+    attack_category: str | None = Query(None),
+    is_read: int | None = Query(None),
+):
+    """告警列表（分页+过滤+按严重级别排序）"""
+    conditions = []
+    params: list = []
+    if severity:
+        conditions.append("severity = ?")
+        params.append(severity)
+    if attack_category:
+        conditions.append("attack_category = ?")
+        params.append(attack_category)
+    if is_read is not None:
+        conditions.append("is_read = ?")
+        params.append(is_read)
+
+    where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+    offset = (page - 1) * size
+
+    with get_connection() as conn:
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM alerts {where}", params
+        ).fetchone()[0]
+
+        rows = conn.execute(
+            f"SELECT * FROM alerts {where} "
+            "ORDER BY CASE severity "
+            "  WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 "
+            "  WHEN 'MEDIUM' THEN 2 WHEN 'LOW' THEN 3 END, "
+            "created_at DESC "
+            f"LIMIT ? OFFSET ?",
+            params + [size, offset],
+        ).fetchall()
+
+    items = []
+    for r in rows:
+        item = dict(r)
+        if item.get("features_json"):
+            item["features"] = json.loads(item["features_json"])
+        item.pop("features_json", None)
+        items.append(item)
+
+    return {"items": items, "total": total, "page": page, "size": size}
+
+
+@router.put("/alerts/{alert_id}/read")
+def mark_alert_read(alert_id: str):
+    """标记告警已读"""
+    with get_connection() as conn:
+        cursor = conn.execute(
+            "UPDATE alerts SET is_read = 1 WHERE alert_id = ?", (alert_id,)
+        )
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="告警不存在")
+        conn.commit()
+    return {"message": "已标记为已读"}
