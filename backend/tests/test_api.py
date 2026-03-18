@@ -1,4 +1,5 @@
 """FastAPI 端点集成测试"""
+
 import sys
 from pathlib import Path
 
@@ -7,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
 from main import app
+from config import UNSW_DATA_DIR
 
 
 @pytest.fixture(scope="module")
@@ -90,6 +92,20 @@ class TestSystemAPI:
         """训练无效数据集应返回 400"""
         resp = client.post("/api/system/train", params={"source": "invalid"})
         assert resp.status_code == 400
+
+    def test_load_unsw_test_data(self, client):
+        """UNSW 测试集应可成功加载到数据库（不应抛 500）"""
+        unsw_test = UNSW_DATA_DIR / "UNSW_NB15_testing-set.csv"
+        if not unsw_test.exists():
+            pytest.skip("UNSW 测试集文件不存在，跳过")
+
+        resp = client.post(
+            "/api/system/load-data",
+            params={"source": "unsw-nb15", "dataset": "test"},
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "loaded" in data
 
 
 class TestDetectionAPI:
