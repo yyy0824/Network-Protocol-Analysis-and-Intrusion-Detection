@@ -7,6 +7,7 @@ BASE_DIR = Path(__file__).resolve().parent
 
 # 数据目录
 DATA_DIR = BASE_DIR.parent / "data" / "nsl-kdd"
+UNSW_DATA_DIR = BASE_DIR.parent / "data" / "unsw-nb15"
 
 # 模型目录
 MODEL_DIR = BASE_DIR / "ml" / "models"
@@ -16,6 +17,13 @@ RULES_DIR = BASE_DIR / "rules"
 
 # 数据库
 DB_PATH = BASE_DIR / "database.db"
+
+# ─── 支持的数据集源 ───
+DATASET_SOURCES = ["nsl-kdd", "unsw-nb15"]
+
+# ════════════════════════════════════════════
+#  NSL-KDD 配置
+# ════════════════════════════════════════════
 
 # NSL-KDD 列名（41个特征 + label + difficulty）
 FEATURE_COLUMNS = [
@@ -64,6 +72,34 @@ ATTACK_MAP = {
 
 # 攻击类别列表
 ATTACK_CATEGORIES = ['Normal', 'DoS', 'Probe', 'R2L', 'U2R']
+
+# ════════════════════════════════════════════
+#  UNSW-NB15 配置
+# ════════════════════════════════════════════
+
+# UNSW-NB15 使用 CSV 自带表头，以下为选取的特征列
+UNSW_FEATURE_COLUMNS = [
+    'dur', 'proto', 'service', 'state',
+    'spkts', 'dpkts', 'sbytes', 'dbytes',
+    'rate', 'sttl', 'dttl', 'sload', 'dload',
+    'sloss', 'dloss', 'sinpkt', 'dinpkt',
+    'sjit', 'djit', 'swin', 'stcpb', 'dtcpb', 'dwin',
+    'tcprtt', 'synack', 'ackdat',
+    'smean', 'dmean', 'trans_depth', 'response_body_len',
+    'ct_srv_src', 'ct_state_ttl', 'ct_dst_ltm', 'ct_src_dport_ltm',
+    'ct_dst_sport_ltm', 'ct_dst_src_ltm',
+    'is_ftp_login', 'ct_ftp_cmd', 'ct_flw_http_mthd', 'ct_src_ltm',
+    'ct_srv_dst', 'is_sm_ips_ports',
+]
+
+UNSW_CATEGORICAL_COLUMNS = ['proto', 'service', 'state']
+UNSW_NUMERIC_COLUMNS = [c for c in UNSW_FEATURE_COLUMNS if c not in UNSW_CATEGORICAL_COLUMNS]
+
+# UNSW-NB15 攻击类别（原始标签直接使用，已经是类别名）
+UNSW_ATTACK_CATEGORIES = [
+    'Normal', 'Fuzzers', 'Analysis', 'Backdoor', 'DoS',
+    'Exploits', 'Generic', 'Reconnaissance', 'Shellcode', 'Worms',
+]
 
 # API 配置
 API_HOST = "0.0.0.0"

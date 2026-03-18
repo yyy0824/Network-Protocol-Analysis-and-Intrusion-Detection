@@ -102,13 +102,20 @@ class HybridEngine:
             is_correct=is_correct,
         )
 
-    def detect_batch(self, records: list[dict], start_id: int = 0) -> list[DetectionResult]:
-        """批量检测"""
+    def detect_batch(self, records: list[dict], start_id: int = 0, start_ids: list[int] | None = None) -> list[DetectionResult]:
+        """批量检测
+
+        Args:
+            records: 记录列表
+            start_id: 兼容旧调用方式，record_id = start_id + i
+            start_ids: 优先级高于 start_id，逐条指定 record_id（真实数据库主键）
+        """
         # 批量 ML 预测
         ml_results = self.ml_engine.predict_batch(records)
 
         results = []
         for i, (record, ml_result) in enumerate(zip(records, ml_results)):
+            record_id = start_ids[i] if start_ids and i < len(start_ids) else start_id + i
             actual_label = record.get('attack_category', 'Normal')
 
             # 规则引擎检测
@@ -132,7 +139,7 @@ class HybridEngine:
             is_correct = (final_verdict == actual_label)
 
             results.append(DetectionResult(
-                record_id=start_id + i,
+                record_id=record_id,
                 rule_matched=rule_matched,
                 rule_matches=[
                     {'rule_id': m.rule_id, 'rule_name': m.rule_name,

@@ -10,7 +10,7 @@ ALLOWED_TABLES = {"connections", "detection_results", "alerts", "model_metrics"}
 
 def get_connection() -> sqlite3.Connection:
     """获取数据库连接"""
-    conn = sqlite3.connect(str(DB_PATH))
+    conn = sqlite3.connect(str(DB_PATH), timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
@@ -73,6 +73,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS detection_results (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             connection_id INTEGER REFERENCES connections(id),
+            dataset_source TEXT,
             rule_matched INTEGER,
             rule_predicted TEXT,
             rule_severity TEXT,
@@ -106,15 +107,28 @@ def init_db():
             metric_value TEXT,
             created_at REAL
         );
-
-        CREATE INDEX IF NOT EXISTS idx_connections_protocol ON connections(protocol_type);
-        CREATE INDEX IF NOT EXISTS idx_connections_attack ON connections(attack_category);
-        CREATE INDEX IF NOT EXISTS idx_connections_dataset ON connections(dataset);
-        CREATE INDEX IF NOT EXISTS idx_connections_service ON connections(service);
-        CREATE INDEX IF NOT EXISTS idx_detection_results_verdict ON detection_results(final_verdict);
-        CREATE INDEX IF NOT EXISTS idx_alerts_severity ON alerts(severity);
-        CREATE INDEX IF NOT EXISTS idx_alerts_category ON alerts(attack_category);
         """)
+        conn.commit()
+
+        # 迁移：对旧库补充 dataset_source 列（必须在建索引之前）
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(detection_results)")}
+        if 'dataset_source' not in cols:
+            conn.execute("ALTER TABLE detection_results ADD COLUMN dataset_source TEXT")
+            conn.commit()
+
+        # 建索引（逐条执行，避免 executescript 中途失败导致全部回滚）
+        _INDEXES = [
+            "CREATE INDEX IF NOT EXISTS idx_connections_protocol ON connections(protocol_type)",
+            "CREATE INDEX IF NOT EXISTS idx_connections_attack ON connections(attack_category)",
+            "CREATE INDEX IF NOT EXISTS idx_connections_dataset ON connections(dataset)",
+            "CREATE INDEX IF NOT EXISTS idx_connections_service ON connections(service)",
+            "CREATE INDEX IF NOT EXISTS idx_detection_results_verdict ON detection_results(final_verdict)",
+            "CREATE INDEX IF NOT EXISTS idx_detection_results_source ON detection_results(dataset_source)",
+            "CREATE INDEX IF NOT EXISTS idx_alerts_severity ON alerts(severity)",
+            "CREATE INDEX IF NOT EXISTS idx_alerts_category ON alerts(attack_category)",
+        ]
+        for stmt in _INDEXES:
+            conn.execute(stmt)
         conn.commit()
 
 

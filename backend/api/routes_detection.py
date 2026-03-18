@@ -1,67 +1,126 @@
 """Detection API - 检测流程与结果查询"""
 import sys
 import json
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi import APIRouter, Query, HTTPException
+from fastapi.concurrency import run_in_threadpool
 from database import get_connection
-from data_loader.loader import load_nsl_kdd, load_to_database
+from data_loader.loader import load_nsl_kdd, load_unsw_nb15, load_to_database
 
 router = APIRouter(prefix="/api", tags=["detection"])
 
+# 每个数据集独立一把锁，防止同一数据集并发检测
+_detect_locks: dict[str, threading.Lock] = {}
+_dict_lock = threading.Lock()  # 保护 _detect_locks 字典本身的并发写入
+
+
+def _get_detect_lock(source: str) -> threading.Lock:
+    with _dict_lock:
+        if source not in _detect_locks:
+            _detect_locks[source] = threading.Lock()
+        return _detect_locks[source]
+
 
 @router.post("/detection/run")
-def run_detection(
+async def run_detection(
+    source: str = Query("nsl-kdd", description="数据集源: nsl-kdd 或 unsw-nb15"),
     dataset: str = Query("test", description="'train' 或 'test'"),
     limit: int = Query(0, ge=0, description="限制记录数，0 表示全部"),
 ):
     """触发检测分析：加载数据 → 规则+ML → 检测结果 → 告警"""
     from main import get_engines
-    rule_engine, ml_engine, hybrid_engine = get_engines()
+    from config import DATASET_SOURCES
+    if source not in DATASET_SOURCES:
+        raise HTTPException(status_code=400, detail=f"无效数据集源: {source}")
+    if dataset not in ("train", "test"):
+        raise HTTPException(status_code=400, detail="dataset 参数仅允许 'train' 或 'test'")
 
+    lock = _get_detect_lock(source)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail=f"'{source}' 检测正在进行中，请稍后再试")
+
+    try:
+        result = await run_in_threadpool(_do_detection, source, dataset, limit)
+    finally:
+        lock.release()
+
+    return result
+
+
+def _do_detection(source: str, dataset: str, limit: int) -> dict:
+    """实际检测逻辑（在线程池中执行，避免阻塞 event loop）"""
+    from main import get_engines
+
+    rule_engine, ml_engine, hybrid_engine = get_engines(source)
     if hybrid_engine is None:
-        raise HTTPException(status_code=503, detail="检测引擎未初始化")
+        raise HTTPException(status_code=503, detail=f"数据集 '{source}' 的检测引擎未初始化，请先训练模型")
+
+    # 数据库中的标识符，如 nsl-test, unsw-train
+    prefix = "nsl" if source == "nsl-kdd" else "unsw"
+    db_dataset = f"{prefix}-{dataset}"
 
     # 加载数据
-    df = load_nsl_kdd(dataset)
+    if source == "nsl-kdd":
+        df = load_nsl_kdd(dataset)
+    else:
+        df = load_unsw_nb15(dataset)
     if limit > 0:
         df = df.head(limit)
 
-    # 存入数据库（如果 connections 表为空）
+    # 存入数据库（如果该数据集尚未存入）
     with get_connection() as conn:
         existing = conn.execute(
-            "SELECT COUNT(*) FROM connections WHERE dataset = ?", (dataset,)
+            "SELECT COUNT(*) FROM connections WHERE dataset = ?", (db_dataset,)
         ).fetchone()[0]
     if existing == 0:
-        load_to_database(df, dataset)
+        load_to_database(df, db_dataset)
+
+    # 获取对应 connection id，用于关联 detection_results
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT id FROM connections WHERE dataset = ? ORDER BY id",
+            (db_dataset,),
+        ).fetchall()
+    all_conn_ids = [r["id"] for r in rows]
+    # 取最后 len(df) 条：无论是新插入的还是已有的，df 按顺序对应数据库行
+    conn_ids = all_conn_ids[-len(df):]
 
     # 转为字典列表
     records = df.to_dict("records")
 
-    # 批量检测
-    results = hybrid_engine.detect_batch(records)
+    # 批量检测（record_id 使用真实 connection id）
+    results = hybrid_engine.detect_batch(records, start_ids=conn_ids)
 
     # 生成告警
     alerts = hybrid_engine.generate_alerts(results, records)
 
-    # 存储检测结果
+    # 存储检测结果（先删除该数据集旧结果，不影响其他数据集）
     with get_connection() as conn:
-        # 清除旧结果
-        conn.execute("DELETE FROM detection_results")
-        conn.execute("DELETE FROM alerts")
+        # 删除关联的 alerts（通过 connection_id 子查询，无需 JOIN）
+        conn.execute(
+            "DELETE FROM alerts WHERE connection_id IN "
+            "(SELECT connection_id FROM detection_results WHERE dataset_source = ?)",
+            (source,),
+        )
+        conn.execute(
+            "DELETE FROM detection_results WHERE dataset_source = ?", (source,)
+        )
 
         conn.executemany(
             "INSERT INTO detection_results "
-            "(connection_id, rule_matched, rule_predicted, rule_severity, "
+            "(connection_id, dataset_source, rule_matched, rule_predicted, rule_severity, "
             "rule_details_json, ml_predicted, ml_confidence, "
             "ml_probabilities_json, final_verdict, final_source, "
             "actual_label, is_correct) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 (
-                    r.record_id, int(r.rule_matched), r.rule_predicted,
+                    r.record_id, source,
+                    int(r.rule_matched), r.rule_predicted,
                     r.rule_severity, json.dumps(r.rule_matches, ensure_ascii=False),
                     r.ml_predicted, r.ml_confidence,
                     json.dumps(r.ml_probabilities, ensure_ascii=False),
@@ -88,7 +147,6 @@ def run_detection(
         )
         conn.commit()
 
-    # 统计
     total = len(results)
     correct = sum(1 for r in results if r.is_correct)
 

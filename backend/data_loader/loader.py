@@ -1,12 +1,18 @@
-"""NSL-KDD 数据集加载模块"""
+"""数据集加载模块 - 支持 NSL-KDD 和 UNSW-NB15"""
 import sys
+import logging
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pandas as pd
-from config import DATA_DIR, ALL_COLUMNS, ATTACK_MAP
+from config import (
+    DATA_DIR, ALL_COLUMNS, ATTACK_MAP,
+    UNSW_DATA_DIR, UNSW_FEATURE_COLUMNS, UNSW_ATTACK_CATEGORIES,
+)
 from database import get_connection
+
+logger = logging.getLogger(__name__)
 
 
 def load_nsl_kdd(dataset: str = 'train') -> pd.DataFrame:
@@ -31,12 +37,51 @@ def load_nsl_kdd(dataset: str = 'train') -> pd.DataFrame:
     return df
 
 
+def load_unsw_nb15(dataset: str = 'train') -> pd.DataFrame:
+    """加载 UNSW-NB15 数据集
+
+    Args:
+        dataset: 'train' 或 'test'
+
+    Returns:
+        包含特征列 + label + attack_cat 的 DataFrame
+    """
+    if dataset not in ('train', 'test'):
+        raise ValueError(f"dataset must be 'train' or 'test', got '{dataset}'")
+    filename = 'UNSW_NB15_training-set.csv' if dataset == 'train' else 'UNSW_NB15_testing-set.csv'
+    filepath = UNSW_DATA_DIR / filename
+
+    df = pd.read_csv(filepath)
+
+    # UNSW-NB15 的 attack_cat 列已经是类别名，只需统一列名
+    # 确保 label 列是二值标签（0=Normal, 1=Attack），attack_cat 是类别名
+    if 'attack_cat' in df.columns:
+        df['attack_category'] = df['attack_cat'].str.strip()
+        # 空白或 NaN 视为 Normal
+        df['attack_category'] = df['attack_category'].replace('', 'Normal').fillna('Normal')
+    elif 'label' in df.columns:
+        df['attack_category'] = df['label'].apply(lambda x: 'Normal' if x == 0 else 'Attack')
+
+    # 将 label 列统一为攻击类别名（兼容通用逻辑）
+    df['label'] = df['attack_category']
+
+    # 填充缺失值
+    for col in UNSW_FEATURE_COLUMNS:
+        if col in df.columns:
+            if df[col].dtype == 'object':
+                df[col] = df[col].fillna('-')
+            else:
+                df[col] = df[col].fillna(0)
+
+    return df
+
+
 def load_to_database(df: pd.DataFrame, dataset: str = 'train') -> None:
     """将 DataFrame 存入 SQLite connections 表
 
     Args:
-        df: 包含 NSL-KDD 数据的 DataFrame
-        dataset: 数据集标识 ('train' 或 'test')
+        df: 包含数据的 DataFrame
+        dataset: 数据集标识（如 'nsl-train', 'nsl-test', 'unsw-train', 'unsw-test'）
     """
     df_to_store = df.copy()
     df_to_store['dataset'] = dataset

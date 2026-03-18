@@ -5,26 +5,44 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from fastapi import APIRouter, HTTPException
-from config import MODEL_DIR, ATTACK_CATEGORIES
+from fastapi import APIRouter, HTTPException, Query
+from config import MODEL_DIR, DATASET_SOURCES
 from ml.evaluate import load_metrics
 from database import get_connection
 
 router = APIRouter(prefix="/api/model", tags=["model"])
 
+# 数据集 → 指标文件名
+_METRICS_FILES = {
+    "nsl-kdd": "nslkdd_metrics.json",
+    "unsw-nb15": "unsw_metrics.json",
+}
 
-def _load_saved_metrics() -> dict:
-    """加载保存的模型评估指标"""
-    metrics_path = MODEL_DIR / "metrics.json"
+
+def _load_saved_metrics(source: str = "nsl-kdd") -> dict:
+    """加载指定数据集的模型评估指标
+
+    兼容逻辑：若 nslkdd_metrics.json 不存在但旧版 metrics.json 存在，
+    则使用 metrics.json 作为 fallback。
+    """
+    if source not in DATASET_SOURCES:
+        raise HTTPException(status_code=400, detail=f"无效数据集源: {source}")
+    filename = _METRICS_FILES[source]
+    metrics_path = MODEL_DIR / filename
     if not metrics_path.exists():
-        raise HTTPException(status_code=404, detail="模型指标文件不存在，请先训练模型")
+        # Fallback: nsl-kdd 的旧版指标文件名为 metrics.json
+        if source == "nsl-kdd":
+            fallback_path = MODEL_DIR / "metrics.json"
+            if fallback_path.exists():
+                return load_metrics(fallback_path)
+        raise HTTPException(status_code=404, detail=f"模型指标文件不存在，请先训练 {source} 模型")
     return load_metrics(metrics_path)
 
 
 @router.get("/metrics")
-def get_model_metrics():
+def get_model_metrics(source: str = Query("nsl-kdd", description="数据集源: nsl-kdd 或 unsw-nb15")):
     """模型评估指标概要"""
-    metrics = _load_saved_metrics()
+    metrics = _load_saved_metrics(source)
     return {
         "accuracy": metrics.get("accuracy"),
         "external_test_accuracy": metrics.get("external_test_accuracy"),
@@ -34,11 +52,10 @@ def get_model_metrics():
 
 
 @router.get("/feature-importance")
-def get_feature_importance():
+def get_feature_importance(source: str = Query("nsl-kdd", description="数据集源: nsl-kdd 或 unsw-nb15")):
     """特征重要性排名 (Top 15)"""
-    metrics = _load_saved_metrics()
+    metrics = _load_saved_metrics(source)
     importance = metrics.get("feature_importance", {})
-    # 返回排序后的列表
     sorted_items = sorted(importance.items(), key=lambda x: x[1], reverse=True)
     return [
         {"feature": name, "importance": value}
@@ -47,12 +64,11 @@ def get_feature_importance():
 
 
 @router.get("/confusion-matrix")
-def get_confusion_matrix():
+def get_confusion_matrix(source: str = Query("nsl-kdd", description="数据集源: nsl-kdd 或 unsw-nb15")):
     """混淆矩阵数据"""
-    metrics = _load_saved_metrics()
+    metrics = _load_saved_metrics(source)
     cm = metrics.get("confusion_matrix", [])
     report = metrics.get("classification_report", {})
-    # 获取类别名
     categories = [k for k in report if k not in ("accuracy", "macro avg", "weighted avg")]
     return {
         "categories": categories,
@@ -61,11 +77,10 @@ def get_confusion_matrix():
 
 
 @router.get("/roc-data")
-def get_roc_data():
+def get_roc_data(source: str = Query("nsl-kdd", description="数据集源: nsl-kdd 或 unsw-nb15")):
     """ROC 曲线数据"""
-    metrics = _load_saved_metrics()
-    roc_data = metrics.get("roc_data", {})
-    return roc_data
+    metrics = _load_saved_metrics(source)
+    return metrics.get("roc_data", {})
 
 
 @router.get("/comparison")
@@ -79,7 +94,6 @@ def get_method_comparison():
         if total == 0:
             return {"message": "暂无检测结果，请先运行检测"}
 
-        # 各来源的统计
         rows = conn.execute(
             "SELECT final_source, "
             "COUNT(*) as count, "
@@ -88,7 +102,6 @@ def get_method_comparison():
             "GROUP BY final_source"
         ).fetchall()
 
-        # 各攻击类别的统计
         category_rows = conn.execute(
             "SELECT actual_label, "
             "COUNT(*) as total, "

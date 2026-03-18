@@ -1,0 +1,130 @@
+"""FastAPI 端点集成测试"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import pytest
+from fastapi.testclient import TestClient
+from main import app
+
+
+@pytest.fixture(scope="module")
+def client():
+    """FastAPI 测试客户端"""
+    with TestClient(app) as c:
+        yield c
+
+
+class TestDashboardAPI:
+    """Dashboard 端点"""
+
+    def test_get_stats(self, client):
+        """GET /api/dashboard/stats 应返回 200"""
+        resp = client.get("/api/dashboard/stats")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "total_connections" in data
+        assert "detection_accuracy" in data
+        assert "alert_total" in data
+
+
+class TestModelAPI:
+    """Model 端点"""
+
+    def test_get_metrics(self, client):
+        """GET /api/model/metrics 应返回 200 或 404（模型不存在时）"""
+        resp = client.get("/api/model/metrics")
+        assert resp.status_code in (200, 404)
+        if resp.status_code == 200:
+            data = resp.json()
+            assert "accuracy" in data
+
+    def test_get_metrics_invalid_source(self, client):
+        """无效数据集源应返回 400"""
+        resp = client.get("/api/model/metrics", params={"source": "invalid"})
+        assert resp.status_code == 400
+
+    def test_get_feature_importance(self, client):
+        """GET /api/model/feature-importance 应返回 200 或 404"""
+        resp = client.get("/api/model/feature-importance")
+        assert resp.status_code in (200, 404)
+        if resp.status_code == 200:
+            data = resp.json()
+            assert isinstance(data, list)
+
+    def test_get_confusion_matrix(self, client):
+        """GET /api/model/confusion-matrix 应返回 200 或 404"""
+        resp = client.get("/api/model/confusion-matrix")
+        assert resp.status_code in (200, 404)
+
+    def test_get_roc_data(self, client):
+        """GET /api/model/roc-data 应返回 200 或 404"""
+        resp = client.get("/api/model/roc-data")
+        assert resp.status_code in (200, 404)
+
+    def test_get_comparison(self, client):
+        """GET /api/model/comparison 应返回 200"""
+        resp = client.get("/api/model/comparison")
+        assert resp.status_code == 200
+
+
+class TestSystemAPI:
+    """System 端点"""
+
+    def test_get_dataset_info(self, client):
+        """GET /api/system/dataset-info 应返回 200"""
+        resp = client.get("/api/system/dataset-info")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "sources" in data
+        assert "nsl-kdd" in data
+        assert "unsw-nb15" in data
+
+    def test_clear_invalid_table(self, client):
+        """清空无效表名应返回 400"""
+        resp = client.delete("/api/system/clear-data", params={"table": "users"})
+        assert resp.status_code == 400
+
+    def test_train_invalid_source(self, client):
+        """训练无效数据集应返回 400"""
+        resp = client.post("/api/system/train", params={"source": "invalid"})
+        assert resp.status_code == 400
+
+
+class TestDetectionAPI:
+    """Detection 端点"""
+
+    def test_get_detection_results(self, client):
+        """GET /api/detection/results 应返回 200"""
+        resp = client.get("/api/detection/results")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "items" in data
+        assert "total" in data
+
+    def test_get_connections(self, client):
+        """GET /api/connections 应返回 200"""
+        resp = client.get("/api/connections")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "items" in data
+        assert "total" in data
+
+    def test_get_alerts(self, client):
+        """GET /api/alerts 应返回 200"""
+        resp = client.get("/api/alerts")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "items" in data
+        assert "total" in data
+
+    def test_connection_not_found(self, client):
+        """不存在的连接 ID 应返回 404"""
+        resp = client.get("/api/connections/999999")
+        assert resp.status_code == 404
+
+    def test_alert_not_found(self, client):
+        """不存在的告警 ID 应返回 404"""
+        resp = client.put("/api/alerts/nonexistent-uuid/read")
+        assert resp.status_code == 404

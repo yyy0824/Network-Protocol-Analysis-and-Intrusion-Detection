@@ -11,9 +11,19 @@ from config import MODEL_DIR, FEATURE_COLUMNS
 
 
 class MLEngine:
-    """ML 检测引擎"""
+    """ML 检测引擎
 
-    def __init__(self):
+    支持按数据集源加载不同模型（nsl-kdd / unsw-nb15）。
+    """
+
+    # 数据集 → 模型文件名
+    _MODEL_FILES = {
+        "nsl-kdd": "xgboost_nslkdd.pkl",
+        "unsw-nb15": "xgboost_unsw.pkl",
+    }
+
+    def __init__(self, source: str = "nsl-kdd"):
+        self.source = source
         self.model = None
         self.preprocessor = None
         self.category_encoder = None
@@ -23,9 +33,10 @@ class MLEngine:
 
     def load(self) -> bool:
         """加载训练好的模型"""
-        model_path = MODEL_DIR / "xgboost_nslkdd.pkl"
+        filename = self._MODEL_FILES.get(self.source, "xgboost_nslkdd.pkl")
+        model_path = MODEL_DIR / filename
         if not model_path.exists():
-            print(f"[MLEngine] 模型文件不存在: {model_path}")
+            print(f"[MLEngine:{self.source}] 模型文件不存在: {model_path}")
             return False
 
         try:
@@ -36,10 +47,10 @@ class MLEngine:
             self.feature_columns = data['feature_columns']
             self.metrics = data.get('metrics', {})
             self._loaded = True
-            print(f"[MLEngine] 模型加载成功，准确率: {self.metrics.get('accuracy', 'N/A')}")
+            print(f"[MLEngine:{self.source}] 模型加载成功，准确率: {self.metrics.get('accuracy', 'N/A')}")
             return True
         except Exception as e:
-            print(f"[MLEngine] 模型加载失败: {e}")
+            print(f"[MLEngine:{self.source}] 模型加载失败: {e}")
             return False
 
     @property
@@ -52,7 +63,7 @@ class MLEngine:
             return {'predicted': None, 'confidence': 0.0, 'probabilities': {}}
 
         feature_cols = self.feature_columns or FEATURE_COLUMNS
-        df = pd.DataFrame([record])[feature_cols]
+        df = pd.DataFrame([record]).reindex(columns=feature_cols, fill_value=0)
 
         # 使用预处理器转换
         X = self.preprocessor.transform(df)
@@ -79,7 +90,7 @@ class MLEngine:
             return [{'predicted': None, 'confidence': 0.0, 'probabilities': {}} for _ in records]
 
         feature_cols = self.feature_columns or FEATURE_COLUMNS
-        df = pd.DataFrame(records)[feature_cols]
+        df = pd.DataFrame(records).reindex(columns=feature_cols, fill_value=0)
         X = self.preprocessor.transform(df)
 
         pred_indices = self.model.predict(X)

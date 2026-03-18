@@ -11,48 +11,93 @@ router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
 
 @router.get("/stats")
-def get_dashboard_stats(dataset: str | None = Query(None)):
-    """概览统计：总连接数、攻击数、检测准确率、高危告警数"""
-    where = "WHERE dataset = ?" if dataset else ""
-    params = (dataset,) if dataset else ()
+def get_dashboard_stats(
+    source: str | None = Query(None, description="数据集源: nsl-kdd 或 unsw-nb15"),
+    dataset: str | None = Query(None, description="精确数据集标识，如 nsl-test"),
+):
+    """概览统计：总连接数、攻击数、检测准确率、高危告警数
 
+    不传参数：全量总览（connections 全表 + detection_results 全表）。
+    传 source：仅统计该 source 实际检测过的记录（基于 detection_results）。
+    """
     with get_connection() as conn:
-        total = conn.execute(
-            f"SELECT COUNT(*) FROM connections {where}", params
-        ).fetchone()[0]
+        if source:
+            # ── 按 source 过滤：统计基于 detection_results（实际检测的记录）──
+            det_total = conn.execute(
+                "SELECT COUNT(*) FROM detection_results WHERE dataset_source = ?",
+                (source,),
+            ).fetchone()[0]
+            det_correct = conn.execute(
+                "SELECT COUNT(*) FROM detection_results WHERE dataset_source = ? AND is_correct = 1",
+                (source,),
+            ).fetchone()[0]
 
-        attack_count = conn.execute(
-            f"SELECT COUNT(*) FROM connections {where} "
-            f"{'AND' if dataset else 'WHERE'} attack_category != 'Normal'",
-            params,
-        ).fetchone()[0]
+            # 连接数 = 检测结果数，攻击数 = final_verdict != Normal
+            total = det_total
+            attack_count = conn.execute(
+                "SELECT COUNT(*) FROM detection_results WHERE dataset_source = ? AND final_verdict != 'Normal'",
+                (source,),
+            ).fetchone()[0]
 
-        normal_count = total - attack_count
+            # 告警：通过 connection_id 关联
+            alert_total = conn.execute(
+                "SELECT COUNT(*) FROM alerts WHERE connection_id IN "
+                "(SELECT connection_id FROM detection_results WHERE dataset_source = ?)",
+                (source,),
+            ).fetchone()[0]
+            alert_high = conn.execute(
+                "SELECT COUNT(*) FROM alerts WHERE severity IN ('HIGH', 'CRITICAL') "
+                "AND connection_id IN "
+                "(SELECT connection_id FROM detection_results WHERE dataset_source = ?)",
+                (source,),
+            ).fetchone()[0]
+            alert_unread = conn.execute(
+                "SELECT COUNT(*) FROM alerts WHERE is_read = 0 "
+                "AND connection_id IN "
+                "(SELECT connection_id FROM detection_results WHERE dataset_source = ?)",
+                (source,),
+            ).fetchone()[0]
 
-        # 检测结果统计
-        det_total = conn.execute(
-            "SELECT COUNT(*) FROM detection_results"
-        ).fetchone()[0]
-        det_correct = conn.execute(
-            "SELECT COUNT(*) FROM detection_results WHERE is_correct = 1"
-        ).fetchone()[0]
+        else:
+            # ── 全量总览：基于 connections 全表 ──
+            if dataset:
+                conn_where = "WHERE dataset = ?"
+                conn_params = [dataset]
+            else:
+                conn_where = ""
+                conn_params = []
+
+            total = conn.execute(
+                f"SELECT COUNT(*) FROM connections {conn_where}", conn_params
+            ).fetchone()[0]
+
+            if conn_where:
+                attack_where = conn_where + " AND attack_category != 'Normal'"
+            else:
+                attack_where = "WHERE attack_category != 'Normal'"
+            attack_count = conn.execute(
+                f"SELECT COUNT(*) FROM connections {attack_where}", conn_params
+            ).fetchone()[0]
+
+            det_total = conn.execute("SELECT COUNT(*) FROM detection_results").fetchone()[0]
+            det_correct = conn.execute(
+                "SELECT COUNT(*) FROM detection_results WHERE is_correct = 1"
+            ).fetchone()[0]
+
+            alert_total = conn.execute("SELECT COUNT(*) FROM alerts").fetchone()[0]
+            alert_high = conn.execute(
+                "SELECT COUNT(*) FROM alerts WHERE severity IN ('HIGH', 'CRITICAL')"
+            ).fetchone()[0]
+            alert_unread = conn.execute(
+                "SELECT COUNT(*) FROM alerts WHERE is_read = 0"
+            ).fetchone()[0]
+
         accuracy = round(det_correct / det_total, 4) if det_total > 0 else None
-
-        # 告警统计
-        alert_total = conn.execute(
-            "SELECT COUNT(*) FROM alerts"
-        ).fetchone()[0]
-        alert_high = conn.execute(
-            "SELECT COUNT(*) FROM alerts WHERE severity IN ('HIGH', 'CRITICAL')"
-        ).fetchone()[0]
-        alert_unread = conn.execute(
-            "SELECT COUNT(*) FROM alerts WHERE is_read = 0"
-        ).fetchone()[0]
 
     return {
         "total_connections": total,
         "attack_connections": attack_count,
-        "normal_connections": normal_count,
+        "normal_connections": total - attack_count,
         "detection_accuracy": accuracy,
         "detection_count": det_total,
         "alert_total": alert_total,
