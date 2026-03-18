@@ -57,7 +57,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getDashboardStats, runDetection } from '../utils/api.js'
 import AttackPieChart from '../components/AttackPieChart.vue'
@@ -87,13 +87,19 @@ const statCards = computed(() => [
 
 async function loadStats() {
   try {
-    // activeDataset 为 null 时不传参数，后端返回全量
-    const params = activeDataset.value
-      ? { dataset: activeDataset.value, source: source.value }
-      : {}
+    // 始终传入 source，保证统计基于该数据集的实际检测结果
+    const params = { source: source.value }
     stats.value = await getDashboardStats(params)
   } catch {}
 }
+
+// source 变化时刷新统计与图表
+watch(source, () => {
+  loadStats()
+  attackChart.value?.reload()
+  protocolChart.value?.reload()
+  alertList.value?.reload()
+})
 
 async function handleRunDetection() {
   detecting.value = true
