@@ -1,4 +1,5 @@
 """Dashboard API - 概览统计"""
+
 import sys
 from pathlib import Path
 
@@ -22,40 +23,47 @@ def get_dashboard_stats(
     """
     with get_connection() as conn:
         if source:
+            det_conditions = ["dataset_source = ?"]
+            det_params: list = [source]
+            if dataset:
+                det_conditions.append("dataset = ?")
+                det_params.append(dataset)
+            det_where = " AND ".join(det_conditions)
+
             # ── 按 source 过滤：统计基于 detection_results（实际检测的记录）──
             det_total = conn.execute(
-                "SELECT COUNT(*) FROM detection_results WHERE dataset_source = ?",
-                (source,),
+                f"SELECT COUNT(*) FROM detection_results WHERE {det_where}",
+                det_params,
             ).fetchone()[0]
             det_correct = conn.execute(
-                "SELECT COUNT(*) FROM detection_results WHERE dataset_source = ? AND is_correct = 1",
-                (source,),
+                f"SELECT COUNT(*) FROM detection_results WHERE {det_where} AND is_correct = 1",
+                det_params,
             ).fetchone()[0]
 
             # 连接数 = 检测结果数，攻击数 = final_verdict != Normal
             total = det_total
             attack_count = conn.execute(
-                "SELECT COUNT(*) FROM detection_results WHERE dataset_source = ? AND final_verdict != 'Normal'",
-                (source,),
+                f"SELECT COUNT(*) FROM detection_results WHERE {det_where} AND final_verdict != 'Normal'",
+                det_params,
             ).fetchone()[0]
 
             # 告警：通过 connection_id 关联
             alert_total = conn.execute(
                 "SELECT COUNT(*) FROM alerts WHERE connection_id IN "
-                "(SELECT connection_id FROM detection_results WHERE dataset_source = ?)",
-                (source,),
+                f"(SELECT connection_id FROM detection_results WHERE {det_where})",
+                det_params,
             ).fetchone()[0]
             alert_high = conn.execute(
                 "SELECT COUNT(*) FROM alerts WHERE severity IN ('HIGH', 'CRITICAL') "
                 "AND connection_id IN "
-                "(SELECT connection_id FROM detection_results WHERE dataset_source = ?)",
-                (source,),
+                f"(SELECT connection_id FROM detection_results WHERE {det_where})",
+                det_params,
             ).fetchone()[0]
             alert_unread = conn.execute(
                 "SELECT COUNT(*) FROM alerts WHERE is_read = 0 "
                 "AND connection_id IN "
-                "(SELECT connection_id FROM detection_results WHERE dataset_source = ?)",
-                (source,),
+                f"(SELECT connection_id FROM detection_results WHERE {det_where})",
+                det_params,
             ).fetchone()[0]
 
         else:
@@ -79,7 +87,9 @@ def get_dashboard_stats(
                 f"SELECT COUNT(*) FROM connections {attack_where}", conn_params
             ).fetchone()[0]
 
-            det_total = conn.execute("SELECT COUNT(*) FROM detection_results").fetchone()[0]
+            det_total = conn.execute(
+                "SELECT COUNT(*) FROM detection_results"
+            ).fetchone()[0]
             det_correct = conn.execute(
                 "SELECT COUNT(*) FROM detection_results WHERE is_correct = 1"
             ).fetchone()[0]

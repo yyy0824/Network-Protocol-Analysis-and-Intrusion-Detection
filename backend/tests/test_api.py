@@ -9,6 +9,8 @@ import pytest
 from fastapi.testclient import TestClient
 from main import app
 from config import UNSW_DATA_DIR
+from database import get_connection
+import uuid
 
 
 @pytest.fixture(scope="module")
@@ -119,6 +121,17 @@ class TestDetectionAPI:
         assert "items" in data
         assert "total" in data
 
+    def test_get_detection_results_with_dataset_filter(self, client):
+        """GET /api/detection/results 支持 dataset 过滤参数"""
+        resp = client.get(
+            "/api/detection/results",
+            params={"dataset": "nsl-test", "page": 1, "size": 20},
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "items" in data
+        assert "total" in data
+
     def test_get_connections(self, client):
         """GET /api/connections 应返回 200"""
         resp = client.get("/api/connections")
@@ -135,6 +148,17 @@ class TestDetectionAPI:
         assert "items" in data
         assert "total" in data
 
+    def test_get_alerts_with_source_dataset_filters(self, client):
+        """GET /api/alerts 支持 source+dataset 过滤。"""
+        resp = client.get(
+            "/api/alerts",
+            params={"source": "nsl-kdd", "dataset": "nsl-test", "page": 1, "size": 20},
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "items" in data
+        assert "total" in data
+
     def test_connection_not_found(self, client):
         """不存在的连接 ID 应返回 404"""
         resp = client.get("/api/connections/999999")
@@ -144,3 +168,70 @@ class TestDetectionAPI:
         """不存在的告警 ID 应返回 404"""
         resp = client.put("/api/alerts/nonexistent-uuid/read")
         assert resp.status_code == 404
+
+    def test_detection_results_tolerate_invalid_json(self, client):
+        """检测结果中的坏 JSON 不应导致接口 500。"""
+        with get_connection() as conn:
+            conn.execute(
+                "INSERT INTO connections (dataset, attack_category) VALUES (?, ?)",
+                ("nsl-test", "Normal"),
+            )
+            conn_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            conn.execute(
+                "INSERT INTO detection_results "
+                "(connection_id, dataset_source, dataset, rule_matched, rule_predicted, rule_severity, "
+                "rule_details_json, ml_predicted, ml_confidence, ml_probabilities_json, "
+                "final_verdict, final_source, actual_label, is_correct) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    conn_id,
+                    "nsl-kdd",
+                    "nsl-test",
+                    0,
+                    None,
+                    None,
+                    "{bad-json",
+                    "Normal",
+                    0.1,
+                    "{bad-json",
+                    "Normal",
+                    "NONE",
+                    "Normal",
+                    1,
+                ),
+            )
+            conn.commit()
+
+        resp = client.get("/api/detection/results", params={"dataset": "nsl-test"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "items" in data
+
+    def test_alerts_tolerate_invalid_json(self, client):
+        """告警中的坏 JSON 不应导致接口 500。"""
+        with get_connection() as conn:
+            conn.execute(
+                "INSERT INTO connections (dataset, attack_category) VALUES (?, ?)",
+                ("nsl-test", "Normal"),
+            )
+            conn_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            conn.execute(
+                "INSERT INTO alerts (alert_id, connection_id, severity, source, attack_category, description, features_json, is_read) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    str(uuid.uuid4()),
+                    conn_id,
+                    "LOW",
+                    "RULE",
+                    "DoS",
+                    "bad json test",
+                    "{bad-json",
+                    0,
+                ),
+            )
+            conn.commit()
+
+        resp = client.get("/api/alerts")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "items" in data

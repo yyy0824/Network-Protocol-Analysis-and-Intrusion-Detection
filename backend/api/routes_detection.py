@@ -1,4 +1,5 @@
 """Detection API - 检测流程与结果查询"""
+
 import sys
 import json
 import threading
@@ -18,6 +19,16 @@ _detect_locks: dict[str, threading.Lock] = {}
 _dict_lock = threading.Lock()  # 保护 _detect_locks 字典本身的并发写入
 
 
+def _safe_load_json(value, default):
+    """安全解析 JSON 字符串，解析失败时返回默认值。"""
+    if not value:
+        return default
+    try:
+        return json.loads(value)
+    except (json.JSONDecodeError, TypeError):
+        return default
+
+
 def _get_detect_lock(source: str) -> threading.Lock:
     with _dict_lock:
         if source not in _detect_locks:
@@ -34,14 +45,19 @@ async def run_detection(
     """触发检测分析：加载数据 → 规则+ML → 检测结果 → 告警"""
     from main import get_engines
     from config import DATASET_SOURCES
+
     if source not in DATASET_SOURCES:
         raise HTTPException(status_code=400, detail=f"无效数据集源: {source}")
     if dataset not in ("train", "test"):
-        raise HTTPException(status_code=400, detail="dataset 参数仅允许 'train' 或 'test'")
+        raise HTTPException(
+            status_code=400, detail="dataset 参数仅允许 'train' 或 'test'"
+        )
 
     lock = _get_detect_lock(source)
     if not lock.acquire(blocking=False):
-        raise HTTPException(status_code=409, detail=f"'{source}' 检测正在进行中，请稍后再试")
+        raise HTTPException(
+            status_code=409, detail=f"'{source}' 检测正在进行中，请稍后再试"
+        )
 
     try:
         result = await run_in_threadpool(_do_detection, source, dataset, limit)
@@ -57,37 +73,51 @@ def _do_detection(source: str, dataset: str, limit: int) -> dict:
 
     rule_engine, ml_engine, hybrid_engine = get_engines(source)
     if hybrid_engine is None:
-        raise HTTPException(status_code=503, detail=f"数据集 '{source}' 的检测引擎未初始化，请先训练模型")
+        raise HTTPException(
+            status_code=503,
+            detail=f"数据集 '{source}' 的检测引擎未初始化，请先训练模型",
+        )
 
     # 数据库中的标识符，如 nsl-test, unsw-train
     prefix = "nsl" if source == "nsl-kdd" else "unsw"
     db_dataset = f"{prefix}-{dataset}"
 
-    # 加载数据
+    # 加载原始数据
     if source == "nsl-kdd":
-        df = load_nsl_kdd(dataset)
+        full_df = load_nsl_kdd(dataset)
     else:
-        df = load_unsw_nb15(dataset)
-    if limit > 0:
-        df = df.head(limit)
+        full_df = load_unsw_nb15(dataset)
+    df = full_df.head(limit) if limit > 0 else full_df
 
-    # 存入数据库（如果该数据集尚未存入）
+    # 存入数据库（统一按全量数据入库，避免 limit 造成连接 ID 与数据行错位）
     with get_connection() as conn:
         existing = conn.execute(
             "SELECT COUNT(*) FROM connections WHERE dataset = ?", (db_dataset,)
         ).fetchone()[0]
     if existing == 0:
-        load_to_database(df, db_dataset)
+        load_to_database(full_df, db_dataset)
 
     # 获取对应 connection id，用于关联 detection_results
     with get_connection() as conn:
-        rows = conn.execute(
-            "SELECT id FROM connections WHERE dataset = ? ORDER BY id",
-            (db_dataset,),
-        ).fetchall()
-    all_conn_ids = [r["id"] for r in rows]
-    # 取最后 len(df) 条：无论是新插入的还是已有的，df 按顺序对应数据库行
-    conn_ids = all_conn_ids[-len(df):]
+        if limit > 0:
+            rows = conn.execute(
+                "SELECT id FROM connections WHERE dataset = ? ORDER BY id LIMIT ?",
+                (db_dataset, len(df)),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id FROM connections WHERE dataset = ? ORDER BY id",
+                (db_dataset,),
+            ).fetchall()
+    conn_ids = [r["id"] for r in rows]
+
+    if len(conn_ids) != len(df):
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"连接记录与检测数据数量不一致: connections={len(conn_ids)}, records={len(df)}"
+            ),
+        )
 
     # 转为字典列表
     records = df.to_dict("records")
@@ -98,34 +128,42 @@ def _do_detection(source: str, dataset: str, limit: int) -> dict:
     # 生成告警
     alerts = hybrid_engine.generate_alerts(results, records)
 
-    # 存储检测结果（先删除该数据集旧结果，不影响其他数据集）
+    # 存储检测结果（仅删除同 source+dataset 的旧结果）
     with get_connection() as conn:
         # 删除关联的 alerts（通过 connection_id 子查询，无需 JOIN）
         conn.execute(
             "DELETE FROM alerts WHERE connection_id IN "
-            "(SELECT connection_id FROM detection_results WHERE dataset_source = ?)",
-            (source,),
+            "(SELECT connection_id FROM detection_results WHERE dataset_source = ? AND dataset = ?)",
+            (source, db_dataset),
         )
         conn.execute(
-            "DELETE FROM detection_results WHERE dataset_source = ?", (source,)
+            "DELETE FROM detection_results WHERE dataset_source = ? AND dataset = ?",
+            (source, db_dataset),
         )
 
         conn.executemany(
             "INSERT INTO detection_results "
-            "(connection_id, dataset_source, rule_matched, rule_predicted, rule_severity, "
+            "(connection_id, dataset_source, dataset, rule_matched, rule_predicted, rule_severity, "
             "rule_details_json, ml_predicted, ml_confidence, "
             "ml_probabilities_json, final_verdict, final_source, "
             "actual_label, is_correct) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 (
-                    r.record_id, source,
-                    int(r.rule_matched), r.rule_predicted,
-                    r.rule_severity, json.dumps(r.rule_matches, ensure_ascii=False),
-                    r.ml_predicted, r.ml_confidence,
+                    r.record_id,
+                    source,
+                    db_dataset,
+                    int(r.rule_matched),
+                    r.rule_predicted,
+                    r.rule_severity,
+                    json.dumps(r.rule_matches, ensure_ascii=False),
+                    r.ml_predicted,
+                    r.ml_confidence,
                     json.dumps(r.ml_probabilities, ensure_ascii=False),
-                    r.final_verdict, r.final_source,
-                    r.actual_label, int(r.is_correct),
+                    r.final_verdict,
+                    r.final_source,
+                    r.actual_label,
+                    int(r.is_correct),
                 )
                 for r in results
             ],
@@ -138,8 +176,12 @@ def _do_detection(source: str, dataset: str, limit: int) -> dict:
             "VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
             [
                 (
-                    a.alert_id, a.record_id, a.severity, a.source,
-                    a.attack_category, a.description,
+                    a.alert_id,
+                    a.record_id,
+                    a.severity,
+                    a.source,
+                    a.attack_category,
+                    a.description,
                     json.dumps(a.connection_features, ensure_ascii=False),
                 )
                 for a in alerts
@@ -174,6 +216,7 @@ def get_detection_results(
     size: int = Query(20, ge=1, le=100),
     verdict: str | None = Query(None),
     source: str | None = Query(None),
+    dataset: str | None = Query(None),
 ):
     """检测结果列表（分页+过滤）"""
     conditions = []
@@ -184,6 +227,9 @@ def get_detection_results(
     if source:
         conditions.append("final_source = ?")
         params.append(source)
+    if dataset:
+        conditions.append("dataset = ?")
+        params.append(dataset)
 
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
     offset = (page - 1) * size
@@ -194,8 +240,7 @@ def get_detection_results(
         ).fetchone()[0]
 
         rows = conn.execute(
-            f"SELECT * FROM detection_results {where} "
-            f"ORDER BY id LIMIT ? OFFSET ?",
+            f"SELECT * FROM detection_results {where} ORDER BY id LIMIT ? OFFSET ?",
             params + [size, offset],
         ).fetchall()
 
@@ -203,10 +248,10 @@ def get_detection_results(
     for r in rows:
         item = dict(r)
         # 解析 JSON 字段
-        if item.get("rule_details_json"):
-            item["rule_details"] = json.loads(item["rule_details_json"])
-        if item.get("ml_probabilities_json"):
-            item["ml_probabilities"] = json.loads(item["ml_probabilities_json"])
+        item["rule_details"] = _safe_load_json(item.get("rule_details_json"), [])
+        item["ml_probabilities"] = _safe_load_json(
+            item.get("ml_probabilities_json"), {}
+        )
         item.pop("rule_details_json", None)
         item.pop("ml_probabilities_json", None)
         items.append(item)
@@ -228,8 +273,10 @@ def get_connections(
     conditions = []
     params: list = []
     for col, val in [
-        ("protocol_type", protocol_type), ("service", service),
-        ("attack_category", attack_category), ("flag", flag),
+        ("protocol_type", protocol_type),
+        ("service", service),
+        ("attack_category", attack_category),
+        ("flag", flag),
         ("dataset", dataset),
     ]:
         if val:
@@ -275,10 +322,8 @@ def get_connection_detail(conn_id: int):
     result = dict(row)
     if det_row:
         det = dict(det_row)
-        if det.get("rule_details_json"):
-            det["rule_details"] = json.loads(det["rule_details_json"])
-        if det.get("ml_probabilities_json"):
-            det["ml_probabilities"] = json.loads(det["ml_probabilities_json"])
+        det["rule_details"] = _safe_load_json(det.get("rule_details_json"), [])
+        det["ml_probabilities"] = _safe_load_json(det.get("ml_probabilities_json"), {})
         det.pop("rule_details_json", None)
         det.pop("ml_probabilities_json", None)
         result["detection"] = det
@@ -293,6 +338,8 @@ def get_alerts(
     severity: str | None = Query(None),
     attack_category: str | None = Query(None),
     is_read: int | None = Query(None),
+    source: str | None = Query(None, description="数据集源: nsl-kdd 或 unsw-nb15"),
+    dataset: str | None = Query(None, description="精确数据集标识，如 nsl-test"),
 ):
     """告警列表（分页+过滤+按严重级别排序）"""
     conditions = []
@@ -306,14 +353,30 @@ def get_alerts(
     if is_read is not None:
         conditions.append("is_read = ?")
         params.append(is_read)
+    if source or dataset:
+        det_conditions = []
+        det_params = []
+        if source:
+            det_conditions.append("dataset_source = ?")
+            det_params.append(source)
+        if dataset:
+            det_conditions.append("dataset = ?")
+            det_params.append(dataset)
+        sub_where = " AND ".join(det_conditions)
+        conditions.append(
+            "connection_id IN (SELECT connection_id FROM detection_results WHERE "
+            + sub_where
+            + ")"
+        )
+        params.extend(det_params)
 
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
     offset = (page - 1) * size
 
     with get_connection() as conn:
-        total = conn.execute(
-            f"SELECT COUNT(*) FROM alerts {where}", params
-        ).fetchone()[0]
+        total = conn.execute(f"SELECT COUNT(*) FROM alerts {where}", params).fetchone()[
+            0
+        ]
 
         rows = conn.execute(
             f"SELECT * FROM alerts {where} "
@@ -328,8 +391,7 @@ def get_alerts(
     items = []
     for r in rows:
         item = dict(r)
-        if item.get("features_json"):
-            item["features"] = json.loads(item["features_json"])
+        item["features"] = _safe_load_json(item.get("features_json"), {})
         item.pop("features_json", None)
         items.append(item)
 

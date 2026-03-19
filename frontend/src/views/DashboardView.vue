@@ -51,7 +51,7 @@
 
     <!-- 告警列表 -->
     <el-card shadow="never" header="最新告警" class="alert-card">
-      <AlertList ref="alertList" />
+      <AlertList :source="source" :dataset="activeDataset" ref="alertList" />
     </el-card>
   </div>
 </template>
@@ -89,6 +89,7 @@ async function loadStats() {
   try {
     // 始终传入 source，保证统计基于该数据集的实际检测结果
     const params = { source: source.value }
+    if (activeDataset.value) params.dataset = activeDataset.value
     stats.value = await getDashboardStats(params)
   } catch {}
 }

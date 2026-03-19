@@ -62,6 +62,8 @@ export const getRocData = (source = 'nsl-kdd') =>
   api.get('/model/roc-data', { params: { source } })
 
 export const getMethodComparison = () => api.get('/model/comparison')
+export const getMethodComparisonByDataset = (params = {}) =>
+  api.get('/model/comparison', { params })
 
 // 分析（dataset 传 null/undefined 时后端返回全量）
 export const getProtocolDistribution = (dataset = null) =>

@@ -3,13 +3,15 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, watch } from 'vue'
 import VChart from 'vue-echarts'
 import { use } from 'echarts/core'
 import { PieChart } from 'echarts/charts'
 import { TooltipComponent, LegendComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
-import { getMethodComparison } from '../utils/api.js'
+import { getMethodComparisonByDataset } from '../utils/api.js'
+
+const props = defineProps({ source: { type: String, default: null }, dataset: { type: String, default: null } })
 
 use([PieChart, TooltipComponent, LegendComponent, CanvasRenderer])
 
@@ -17,7 +19,10 @@ const option = ref({})
 
 async function load() {
   try {
-    const data = await getMethodComparison()
+    const params = {}
+    if (props.source) params.source = props.source
+    if (props.dataset) params.dataset = props.dataset
+    const data = await getMethodComparisonByDataset(params)
     if (data.message) {
       option.value = { title: { text: data.message, left: 'center', top: 'center', textStyle: { fontSize: 14, color: '#8c8c8c' } } }
       return
@@ -40,5 +45,6 @@ async function load() {
 
 function reload() { load() }
 defineExpose({ reload })
+watch(() => [props.source, props.dataset], load)
 onMounted(load)
 </script>

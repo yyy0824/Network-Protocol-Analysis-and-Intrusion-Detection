@@ -33,9 +33,11 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, watch } from 'vue'
 import { getAlerts, markAlertRead } from '../utils/api.js'
 import { ElMessage } from 'element-plus'
+
+const props = defineProps({ source: { type: String, default: null }, dataset: { type: String, default: null } })
 
 const alerts = ref([])
 const loading = ref(false)
@@ -46,7 +48,10 @@ const total = ref(0)
 async function load() {
   loading.value = true
   try {
-    const res = await getAlerts({ page: page.value, size })
+    const params = { page: page.value, size }
+    if (props.source) params.source = props.source
+    if (props.dataset) params.dataset = props.dataset
+    const res = await getAlerts(params)
     alerts.value = res.items
     total.value = res.total
   } catch {
@@ -69,5 +74,9 @@ function severityType(s) {
 
 function reload() { page.value = 1; load() }
 defineExpose({ reload })
+watch(() => [props.source, props.dataset], () => {
+  page.value = 1
+  load()
+})
 onMounted(load)
 </script>

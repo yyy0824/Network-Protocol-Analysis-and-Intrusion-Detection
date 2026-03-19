@@ -54,7 +54,7 @@
       </el-col>
       <el-col :span="12">
         <el-card shadow="never" header="检测方式对比">
-          <MethodComparison ref="mcRef" />
+          <MethodComparison :source="source" ref="mcRef" />
         </el-card>
       </el-col>
     </el-row>
@@ -63,7 +63,7 @@
     <el-row :gutter="16">
       <el-col :span="12">
         <el-card shadow="never" header="检测方式分布">
-          <MethodPieChart ref="mpRef" />
+          <MethodPieChart :source="source" ref="mpRef" />
         </el-card>
       </el-col>
     </el-row>

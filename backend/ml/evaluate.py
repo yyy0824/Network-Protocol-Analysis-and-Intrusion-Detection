@@ -28,6 +28,7 @@ def evaluate_model(
     X_test: np.ndarray,
     y_test: np.ndarray,
     category_encoder: Any,
+    feature_names: list[str] | None = None,
 ) -> dict:
     """对模型进行全面评估，返回各项指标。
 
@@ -41,6 +42,8 @@ def evaluate_model(
         测试集编码后的标签（整数）。
     category_encoder : LabelEncoder
         攻击类别的 LabelEncoder，用于还原类别名。
+    feature_names : list[str] | None
+        特征列名列表。若为 None 则 fallback 到 FEATURE_COLUMNS。
 
     Returns
     -------
@@ -70,12 +73,12 @@ def evaluate_model(
 
     # ---- 特征重要性 (Top 15) ----
     importances = model.feature_importances_
-    # 特征名可能因 one-hot 编码多于 FEATURE_COLUMNS，取前 len(importances) 个名称
-    if len(importances) <= len(FEATURE_COLUMNS):
-        feat_names = FEATURE_COLUMNS[: len(importances)]
+    _names = feature_names or FEATURE_COLUMNS
+    if len(importances) <= len(_names):
+        feat_names = _names[: len(importances)]
     else:
         feat_names = [
-            FEATURE_COLUMNS[i] if i < len(FEATURE_COLUMNS) else f"feature_{i}"
+            _names[i] if i < len(_names) else f"feature_{i}"
             for i in range(len(importances))
         ]
 

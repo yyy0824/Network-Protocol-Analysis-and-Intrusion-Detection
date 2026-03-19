@@ -17,15 +17,20 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
-import { getMethodComparison } from '../utils/api.js'
+import { ref, onMounted, watch } from 'vue'
+import { getMethodComparisonByDataset } from '../utils/api.js'
+
+const props = defineProps({ source: { type: String, default: null }, dataset: { type: String, default: null } })
 
 const data = ref(null)
 const sourceRows = ref([])
 
 async function load() {
   try {
-    const res = await getMethodComparison()
+    const params = {}
+    if (props.source) params.source = props.source
+    if (props.dataset) params.dataset = props.dataset
+    const res = await getMethodComparisonByDataset(params)
     if (res.message) { data.value = null; return }
     data.value = res
     sourceRows.value = Object.entries(res.by_source || {}).map(([source, v]) => ({ source, ...v }))
@@ -34,6 +39,7 @@ async function load() {
 
 function reload() { load() }
 defineExpose({ reload })
+watch(() => [props.source, props.dataset], load)
 onMounted(load)
 </script>
 
