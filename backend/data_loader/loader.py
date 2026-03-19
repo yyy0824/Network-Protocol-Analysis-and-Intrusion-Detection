@@ -111,7 +111,8 @@ def load_to_database(df: pd.DataFrame, dataset: str = "train") -> None:
     if "dst_bytes" not in df_to_store.columns and "dbytes" in df_to_store.columns:
         df_to_store["dst_bytes"] = df_to_store["dbytes"]
 
-    with get_connection() as conn:
+    conn = get_connection()
+    try:
         table_cols = [
             row[1] for row in conn.execute("PRAGMA table_info(connections)").fetchall()
         ]
@@ -131,3 +132,5 @@ def load_to_database(df: pd.DataFrame, dataset: str = "train") -> None:
         df_to_store[insert_cols].to_sql(
             "connections", conn, if_exists="append", index=False
         )
+    finally:
+        conn.close()

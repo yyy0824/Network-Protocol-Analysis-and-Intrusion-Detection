@@ -161,7 +161,7 @@ class TestDetectionAPI:
 
     def test_connection_not_found(self, client):
         """不存在的连接 ID 应返回 404"""
-        resp = client.get("/api/connections/999999")
+        resp = client.get("/api/connections/999999999")
         assert resp.status_code == 404
 
     def test_alert_not_found(self, client):

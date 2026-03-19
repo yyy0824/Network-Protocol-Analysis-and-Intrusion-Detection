@@ -9,13 +9,14 @@ from config import DB_PATH
 ALLOWED_TABLES = {"connections", "detection_results", "alerts", "model_metrics"}
 
 
-def get_connection() -> sqlite3.Connection:
+def get_connection(timeout: int = 60) -> sqlite3.Connection:
     """获取数据库连接"""
-    conn = sqlite3.connect(str(DB_PATH), timeout=30)
+    conn = sqlite3.connect(str(DB_PATH), timeout=timeout)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA busy_timeout=60000")
     return conn
 
 

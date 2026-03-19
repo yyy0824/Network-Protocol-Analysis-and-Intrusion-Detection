@@ -90,15 +90,40 @@ def _do_detection(source: str, dataset: str, limit: int) -> dict:
     df = full_df.head(limit) if limit > 0 else full_df
 
     # 存入数据库（统一按全量数据入库，避免 limit 造成连接 ID 与数据行错位）
-    with get_connection() as conn:
+    conn = get_connection()
+    try:
         existing = conn.execute(
             "SELECT COUNT(*) FROM connections WHERE dataset = ?", (db_dataset,)
         ).fetchone()[0]
-    if existing == 0:
+    finally:
+        conn.close()
+
+    if existing != len(full_df):
+        # 数量不一致（包括 existing==0）则清除旧数据并重新入库
+        if existing > 0:
+            conn = get_connection()
+            try:
+                conn.execute(
+                    "DELETE FROM alerts WHERE connection_id IN "
+                    "(SELECT id FROM connections WHERE dataset = ?)",
+                    (db_dataset,),
+                )
+                conn.execute(
+                    "DELETE FROM detection_results WHERE connection_id IN "
+                    "(SELECT id FROM connections WHERE dataset = ?)",
+                    (db_dataset,),
+                )
+                conn.execute(
+                    "DELETE FROM connections WHERE dataset = ?", (db_dataset,)
+                )
+                conn.commit()
+            finally:
+                conn.close()
         load_to_database(full_df, db_dataset)
 
     # 获取对应 connection id，用于关联 detection_results
-    with get_connection() as conn:
+    conn = get_connection()
+    try:
         if limit > 0:
             rows = conn.execute(
                 "SELECT id FROM connections WHERE dataset = ? ORDER BY id LIMIT ?",
@@ -109,7 +134,9 @@ def _do_detection(source: str, dataset: str, limit: int) -> dict:
                 "SELECT id FROM connections WHERE dataset = ? ORDER BY id",
                 (db_dataset,),
             ).fetchall()
-    conn_ids = [r["id"] for r in rows]
+        conn_ids = [r["id"] for r in rows]
+    finally:
+        conn.close()
 
     if len(conn_ids) != len(df):
         raise HTTPException(
@@ -129,7 +156,8 @@ def _do_detection(source: str, dataset: str, limit: int) -> dict:
     alerts = hybrid_engine.generate_alerts(results, records)
 
     # 存储检测结果（仅删除同 source+dataset 的旧结果）
-    with get_connection() as conn:
+    conn = get_connection()
+    try:
         # 删除关联的 alerts（通过 connection_id 子查询，无需 JOIN）
         conn.execute(
             "DELETE FROM alerts WHERE connection_id IN "
@@ -188,6 +216,8 @@ def _do_detection(source: str, dataset: str, limit: int) -> dict:
             ],
         )
         conn.commit()
+    finally:
+        conn.close()
 
     total = len(results)
     correct = sum(1 for r in results if r.is_correct)
