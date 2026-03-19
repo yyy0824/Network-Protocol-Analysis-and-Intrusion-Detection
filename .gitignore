@@ -6,11 +6,25 @@ __pycache__/
 *.db-shm
 *.pkl
 *.joblib
+*.pt
 node_modules/
 dist/
 .env
 *.egg-info/
+*.log
+*.pid
+*.png
+
+# 数据集文件（太大，用户需自行下载）
 data/nsl-kdd/*.txt
-backend/ml/models/*.joblib
-backend/ml/models/*.pkl
-backend/ml/models/*.json
+data/unsw-nb15/*.csv
+
+# 模型文件（需用户自行训练生成）
+backend/ml/models/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.pytest_cache/
